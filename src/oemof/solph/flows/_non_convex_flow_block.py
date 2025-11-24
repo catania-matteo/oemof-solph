@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 """Creating sets, variables, constraints and parts of the objective function
-for Flow objects with nonconvex but without investment options.
+for nonconvex SimpleFlowBlock objects.
 
 SPDX-FileCopyrightText: Uwe Krien <krien@uni-bremen.de>
 SPDX-FileCopyrightText: Simon Hilpert
@@ -10,7 +10,7 @@ SPDX-FileCopyrightText: Patrik Schönfeldt
 SPDX-FileCopyrightText: Birgit Schachler
 SPDX-FileCopyrightText: jnnr
 SPDX-FileCopyrightText: jmloenneberga
-SPDX-FileCopyrightText: Johannes Kochems (jokochems)
+SPDX-FileCopyrightText: Johannes Kochems
 
 SPDX-License-Identifier: MIT
 
@@ -33,8 +33,6 @@ class NonConvexFlowBlock(ScalarBlock):
     .. automethod:: _create_sets
 
     .. automethod:: _objective_expression
-
-    Parameters are defined in :class:`Flow`.
     """
 
     def __init__(self, *args, **kwargs):
@@ -75,10 +73,10 @@ class NonConvexFlowBlock(ScalarBlock):
 
     def _create_variables(self):
         r"""
-        :math:`Y_{status}` (binary) `om.NonConvexFlowBlock.status`:
+        Status (binary) `om.NonConvexFlowBlock.status`:
             Variable indicating if flow is >= 0
 
-        :math:`P_{max,status}` Status_nominal (continuous)
+        Status_nominal (continuous)
             Variable indicating if flow is >= 0
 
         .. automethod:: _variables_for_non_convex_flows
@@ -129,13 +127,24 @@ class NonConvexFlowBlock(ScalarBlock):
         activity_costs = self._activity_costs()
         inactivity_costs = self._inactivity_costs()
 
-        return (
-            startup_costs + shutdown_costs + activity_costs + inactivity_costs
+        self.activity_costs = Expression(expr=activity_costs)
+        self.inactivity_costs = Expression(expr=inactivity_costs)
+        self.startup_costs = Expression(expr=startup_costs)
+        self.shutdown_costs = Expression(expr=shutdown_costs)
+
+        self.costs = Expression(
+            expr=(
+                startup_costs
+                + shutdown_costs
+                + activity_costs
+                + inactivity_costs
+            )
         )
 
-    def _sets_for_non_convex_flows(self, group):
-        r"""Creates all sets for non-convex flows.
+        return self.costs
 
+    def _sets_for_non_convex_flows(self, group):
+        r"""
         MIN_FLOWS
             A subset of set NONCONVEX_FLOWS with the attribute `min`
             being not None in the first timestep.
@@ -209,28 +218,28 @@ class NonConvexFlowBlock(ScalarBlock):
             initialize=[
                 (g[0], g[1])
                 for g in group
-                if g[2].nonconvex.minimum_uptime > 0
+                if g[2].nonconvex.minimum_uptime is not None
             ]
         )
         self.MINDOWNTIMEFLOWS = Set(
             initialize=[
                 (g[0], g[1])
                 for g in group
-                if g[2].nonconvex.minimum_downtime > 0
+                if g[2].nonconvex.minimum_downtime is not None
             ]
         )
         self.NEGATIVE_GRADIENT_FLOWS = Set(
             initialize=[
                 (g[0], g[1])
                 for g in group
-                if g[2].nonconvex.negative_gradient_limit[0] is not None
+                if g[2].nonconvex.negative_gradient["ub"][0] is not None
             ]
         )
         self.POSITIVE_GRADIENT_FLOWS = Set(
             initialize=[
                 (g[0], g[1])
                 for g in group
-                if g[2].nonconvex.positive_gradient_limit[0] is not None
+                if g[2].nonconvex.positive_gradient["ub"][0] is not None
             ]
         )
         self.ACTIVITYCOSTFLOWS = Set(
@@ -251,22 +260,20 @@ class NonConvexFlowBlock(ScalarBlock):
 
     def _variables_for_non_convex_flows(self):
         r"""
-        :math:`Y_{startup}` (binary) `NonConvexFlowBlock.startup`:
+        Startup variable (binary) `NonConvexFlowBlock.startup`:
             Variable indicating startup of flow (component) indexed by
             STARTUPFLOWS
 
-        :math:`Y_{shutdown}` (binary) `NonConvexFlowBlock.shutdown`:
+        Shutdown variable (binary) `NonConvexFlowBlock.shutdown`:
             Variable indicating shutdown of flow (component) indexed by
             SHUTDOWNFLOWS
 
-        :math:`\dot{P}_{up}` (continuous)
-            `NonConvexFlowBlock.positive_gradient`:
+        Positive gradient (continuous) `NonConvexFlowBlock.positive_gradient`:
             Variable indicating the positive gradient, i.e. the load increase
             between two consecutive timesteps, indexed by
             POSITIVE_GRADIENT_FLOWS
 
-        :math:`\dot{P}_{down}` (continuous)
-            `NonConvexFlowBlock.negative_gradient`:
+        Negative gradient (continuous) `NonConvexFlowBlock.negative_gradient`:
             Variable indicating the negative gradient, i.e. the load decrease
             between two consecutive timesteps, indexed by
             NEGATIVE_GRADIENT_FLOWS
@@ -281,32 +288,48 @@ class NonConvexFlowBlock(ScalarBlock):
 
         if self.POSITIVE_GRADIENT_FLOWS:
             self.positive_gradient = Var(
-                self.POSITIVE_GRADIENT_FLOWS, m.TIMESTEPS
+                self.POSITIVE_GRADIENT_FLOWS,
+                m.TIMESTEPS,
+                within=NonNegativeReals,
             )
 
         if self.NEGATIVE_GRADIENT_FLOWS:
             self.negative_gradient = Var(
-                self.NEGATIVE_GRADIENT_FLOWS, m.TIMESTEPS
+                self.NEGATIVE_GRADIENT_FLOWS,
+                m.TIMESTEPS,
+                within=NonNegativeReals,
             )
 
     def _startup_costs(self):
         r"""
         .. math::
-            \sum_{i, o \in STARTUPFLOWS} \sum_t  Y_{startup}(t) \
-            \cdot c_{startup}
+            \sum_{i, o \in STARTUPFLOWS} \sum_t  startup(i, o, t) \
+            \cdot startup\_costs(i, o)
         """
         startup_costs = 0
 
         if self.STARTUPFLOWS:
             m = self.parent_block()
 
-            for i, o in self.STARTUPFLOWS:
-                if m.flows[i, o].nonconvex.startup_costs[0] is not None:
-                    startup_costs += sum(
-                        self.startup[i, o, t]
-                        * m.flows[i, o].nonconvex.startup_costs[t]
-                        for t in m.TIMESTEPS
-                    )
+            if not m.es.multi_period:
+                for i, o in self.STARTUPFLOWS:
+                    if m.flows[i, o].nonconvex.startup_costs[0] is not None:
+                        startup_costs += sum(
+                            self.startup[i, o, t]
+                            * m.flows[i, o].nonconvex.startup_costs[t]
+                            for t in m.TIMESTEPS
+                        )
+            else:
+                for i, o in self.STARTUPFLOWS:
+                    if m.flows[i, o].nonconvex.startup_costs[0] is not None:
+                        startup_costs += sum(
+                            self.startup[i, o, t]
+                            * m.flows[i, o].nonconvex.startup_costs[t]
+                            * m.objective_weighting[t]
+                            * ((1 + m.discount_rate) ** -m.es.periods_years[p])
+                            for p, t in m.TIMEINDEX
+                        )
+
             self.startup_costs = Expression(expr=startup_costs)
 
         return startup_costs
@@ -314,21 +337,33 @@ class NonConvexFlowBlock(ScalarBlock):
     def _shutdown_costs(self):
         r"""
         .. math::
-            \sum_{SHUTDOWNFLOWS} \sum_t Y_{shutdown}(t) \
-            \cdot c_{shutdown}
+            \sum_{i, o \in SHUTDOWNFLOWS} \sum_t shutdown(i, o, t) \
+            \cdot shutdown\_costs(i, o)
         """
         shutdown_costs = 0
 
         if self.SHUTDOWNFLOWS:
             m = self.parent_block()
 
-            for i, o in self.SHUTDOWNFLOWS:
-                if m.flows[i, o].nonconvex.shutdown_costs[0] is not None:
-                    shutdown_costs += sum(
-                        self.shutdown[i, o, t]
-                        * m.flows[i, o].nonconvex.shutdown_costs[t]
-                        for t in m.TIMESTEPS
-                    )
+            if not m.es.multi_period:
+                for i, o in self.SHUTDOWNFLOWS:
+                    if m.flows[i, o].nonconvex.shutdown_costs[0] is not None:
+                        shutdown_costs += sum(
+                            self.shutdown[i, o, t]
+                            * m.flows[i, o].nonconvex.shutdown_costs[t]
+                            for t in m.TIMESTEPS
+                        )
+            else:
+                for i, o in self.SHUTDOWNFLOWS:
+                    if m.flows[i, o].nonconvex.shutdown_costs[0] is not None:
+                        shutdown_costs += sum(
+                            self.shutdown[i, o, t]
+                            * m.flows[i, o].nonconvex.shutdown_costs[t]
+                            * m.objective_weighting[t]
+                            * ((1 + m.discount_rate) ** -m.es.periods_years[p])
+                            for p, t in m.TIMEINDEX
+                        )
+
             self.shutdown_costs = Expression(expr=shutdown_costs)
 
         return shutdown_costs
@@ -336,21 +371,32 @@ class NonConvexFlowBlock(ScalarBlock):
     def _activity_costs(self):
         r"""
         .. math::
-            \sum_{ACTIVITYCOSTFLOWS} \sum_t Y_{status}(t) \
-            \cdot c_{activity}
+            \sum_{i, o \in ACTIVITYCOSTFLOWS} \sum_t status(i, o, t) \
+            \cdot activity\_costs(i, o)
         """
         activity_costs = 0
 
         if self.ACTIVITYCOSTFLOWS:
             m = self.parent_block()
 
-            for i, o in self.ACTIVITYCOSTFLOWS:
-                if m.flows[i, o].nonconvex.activity_costs[0] is not None:
-                    activity_costs += sum(
-                        self.status[i, o, t]
-                        * m.flows[i, o].nonconvex.activity_costs[t]
-                        for t in m.TIMESTEPS
-                    )
+            if not m.es.multi_period:
+                for i, o in self.ACTIVITYCOSTFLOWS:
+                    if m.flows[i, o].nonconvex.activity_costs[0] is not None:
+                        activity_costs += sum(
+                            self.status[i, o, t]
+                            * m.flows[i, o].nonconvex.activity_costs[t]
+                            for t in m.TIMESTEPS
+                        )
+            else:
+                for i, o in self.ACTIVITYCOSTFLOWS:
+                    if m.flows[i, o].nonconvex.activity_costs[0] is not None:
+                        activity_costs += sum(
+                            self.status[i, o, t]
+                            * m.flows[i, o].nonconvex.activity_costs[t]
+                            * m.objective_weighting[t]
+                            * ((1 + m.discount_rate) ** -m.es.periods_years[p])
+                            for p, t in m.TIMEINDEX
+                        )
 
             self.activity_costs = Expression(expr=activity_costs)
 
@@ -359,20 +405,32 @@ class NonConvexFlowBlock(ScalarBlock):
     def _inactivity_costs(self):
         r"""
         .. math::
-            \sum_{INACTIVITYCOSTFLOWS} \sum_t (1 - Y_{status}(t)) \
-            \cdot c_{inactivity}
+            \sum_{i, o \in INACTIVITYCOSTFLOWS} \sum_t (1 - status(i, o, t)) \
+            \cdot inactivity\_costs(i, o)
         """
         inactivity_costs = 0
 
         if self.INACTIVITYCOSTFLOWS:
             m = self.parent_block()
-            for i, o in self.INACTIVITYCOSTFLOWS:
-                if m.flows[i, o].nonconvex.inactivity_costs[0] is not None:
-                    inactivity_costs += sum(
-                        (1 - self.status[i, o, t])
-                        * m.flows[i, o].nonconvex.inactivity_costs[t]
-                        for t in m.TIMESTEPS
-                    )
+
+            if not m.es.multi_period:
+                for i, o in self.INACTIVITYCOSTFLOWS:
+                    if m.flows[i, o].nonconvex.inactivity_costs[0] is not None:
+                        inactivity_costs += sum(
+                            (1 - self.status[i, o, t])
+                            * m.flows[i, o].nonconvex.inactivity_costs[t]
+                            for t in m.TIMESTEPS
+                        )
+            else:
+                for i, o in self.INACTIVITYCOSTFLOWS:
+                    if m.flows[i, o].nonconvex.inactivity_costs[0] is not None:
+                        inactivity_costs += sum(
+                            (1 - self.status[i, o, t])
+                            * m.flows[i, o].nonconvex.inactivity_costs[t]
+                            * m.objective_weighting[t]
+                            * ((1 + m.discount_rate) ** -m.es.periods_years[p])
+                            for p, t in m.TIMEINDEX
+                        )
 
             self.inactivity_costs = Expression(expr=inactivity_costs)
 
@@ -385,19 +443,19 @@ class NonConvexFlowBlock(ScalarBlock):
     def _min_downtime_constraint(self):
         r"""
         .. math::
-            (Y_{status}(t-1) - Y_{status}(t)) \
-            \cdot t_{down,minimum} \\
-            \leq t_{down,minimum} \
-            - \sum_{n=0}^{t_{down,minimum}-1} Y_{status}(t+n) \\
+            (status(i, o, t-1)-status(i, o, t)) \
+            \cdot minimum\_downtime(i, o) \\
+            \leq minimum\_downtime(i, o) \
+            - \sum_{n=0}^{minimum\_downtime-1} status(i,o,t+n) \\
             \forall t \in \textrm{TIMESTEPS} | \\
-            t \neq \{0..t_{down,minimum}\} \cup \
-            \{t\_max-t_{down,minimum}..t\_max\} , \\
+            t \neq \{0..minimum\_downtime\} \cup \
+            \{t\_max-minimum\_downtime..t\_max\} , \\
             \forall (i,o) \in \textrm{MINDOWNTIMEFLOWS}.
             \\ \\
-            Y_{status}(t) = Y_{status,0} \\
+            status(i, o, t) = initial\_status(i, o) \\
             \forall t \in \textrm{TIMESTEPS} | \\
-            t = \{0..t_{down,minimum}\} \cup \
-            \{t\_max-t_{down,minimum}..t\_max\} , \\
+            t = \{0..minimum\_downtime\} \cup \
+            \{t\_max-minimum\_downtime..t\_max\} , \\
             \forall (i,o) \in \textrm{MINDOWNTIMEFLOWS}.
         """
         m = self.parent_block()
@@ -432,17 +490,17 @@ class NonConvexFlowBlock(ScalarBlock):
     def _min_uptime_constraint(self):
         r"""
         .. math::
-            (Y_{status}(t)-Y_{status}(t-1)) \cdot t_{up,minimum} \\
-            \leq \sum_{n=0}^{t_{up,minimum}-1} Y_{status}(t+n) \\
+            (status(i, o, t)-status(i, o, t-1)) \cdot minimum\_uptime(i, o) \\
+            \leq \sum_{n=0}^{minimum\_uptime-1} status(i,o,t+n) \\
             \forall t \in \textrm{TIMESTEPS} | \\
-            t \neq \{0..t_{up,minimum}\} \cup \
-            \{t\_max-t_{up,minimum}..t\_max\} , \\
+            t \neq \{0..minimum\_uptime\} \cup \
+            \{t\_max-minimum\_uptime..t\_max\} , \\
             \forall (i,o) \in \textrm{MINUPTIMEFLOWS}.
             \\ \\
-            Y_{status}(t) = Y_{status,0} \\
+            status(i, o, t) = initial\_status(i, o) \\
             \forall t \in \textrm{TIMESTEPS} | \\
-            t = \{0..t_{up,minimum}\} \cup \
-            \{t\_max-t_{up,minimum}..t\_max\} , \\
+            t = \{0..minimum\_uptime\} \cup \
+            \{t\_max-minimum\_uptime..t\_max\} , \\
             \forall (i,o) \in \textrm{MINUPTIMEFLOWS}.
         """
         m = self.parent_block()
@@ -476,9 +534,10 @@ class NonConvexFlowBlock(ScalarBlock):
     def _shutdown_constraint(self):
         r"""
         .. math::
-            Y_{shutdown}(t) \geq Y_{status}(t-1) - Y_{status}(t) \\
+            shutdown(i, o, t) \geq \
+                status(i, o, t-1) - status(i, o, t) \\
             \forall t \in \textrm{TIMESTEPS}, \\
-            \forall \textrm{SHUTDOWNFLOWS}.
+            \forall (i, o) \in \textrm{SHUTDOWNFLOWS}.
         """
         m = self.parent_block()
 
@@ -502,9 +561,10 @@ class NonConvexFlowBlock(ScalarBlock):
     def _startup_constraint(self):
         r"""
         .. math::
-            Y_{startup}(t) \geq Y_{status}(t) - Y_{status}(t-1) \\
+            startup(i, o, t) \geq \
+                status(i,o,t) - status(i, o, t-1) \\
             \forall t \in \textrm{TIMESTEPS}, \\
-            \forall \textrm{STARTUPFLOWS}.
+            \forall (i,o) \in \textrm{STARTUPFLOWS}.
         """
         m = self.parent_block()
 
@@ -528,7 +588,7 @@ class NonConvexFlowBlock(ScalarBlock):
     def _max_startup_constraint(self):
         r"""
         .. math::
-            \sum_{t \in \textrm{TIMESTEPS}} Y_{startup}(t) \leq \
+            \sum_{t \in \textrm{TIMESTEPS}} startup(i, o, t) \leq \
                 N_{start}(i,o)\\
             \forall (i,o) \in \textrm{MAXSTARTUPFLOWS}.
         """
@@ -544,7 +604,7 @@ class NonConvexFlowBlock(ScalarBlock):
     def _max_shutdown_constraint(self):
         r"""
         .. math::
-            \sum_{t \in \textrm{TIMESTEPS}} Y_{startup}(t) \leq \
+            \sum_{t \in \textrm{TIMESTEPS}} startup(i, o, t) \leq \
                 N_{shutdown}(i,o)\\
             \forall (i,o) \in \textrm{MAXSHUTDOWNFLOWS}.
         """
@@ -560,47 +620,49 @@ class NonConvexFlowBlock(ScalarBlock):
     def _maximum_flow_constraint(self):
         r"""
         .. math::
-            P(t) \leq max(i, o, t) \cdot P_{nom} \
-                \cdot status(t), \\
+            flow(i, o, t) \leq max(i, o, t) \cdot nominal\_value \
+                \cdot status(i, o, t), \\
             \forall t \in \textrm{TIMESTEPS}, \\
-            \forall (i, o) \in \textrm{NONCONVEX_FLOWS}.
+            \forall (i, o) \in \textrm{NONCONVEX\_FLOWS}.
         """
         m = self.parent_block()
 
-        def _maximum_flow_rule(_, i, o, t):
+        def _maximum_flow_rule(_, i, o, p, t):
             """Rule definition for MILP maximum flow constraints."""
             expr = (
                 self.status_nominal[i, o, t] * m.flows[i, o].max[t]
-                >= m.flow[i, o, t]
+                >= m.flow[i, o, p, t]
             )
             return expr
 
-        return Constraint(self.MIN_FLOWS, m.TIMESTEPS, rule=_maximum_flow_rule)
+        return Constraint(self.MIN_FLOWS, m.TIMEINDEX, rule=_maximum_flow_rule)
 
     def _minimum_flow_constraint(self):
         r"""
         .. math::
-            P(t) \geq min(i, o, t) \cdot P_{nom} \
-                \cdot Y_{status}(t), \\
-            \forall (i, o) \in \textrm{NONCONVEX_FLOWS}, \\
+            flow(i, o, t) \geq min(i, o, t) \cdot nominal\_value \
+                \cdot status(i, o, t), \\
+            \forall (i, o) \in \textrm{NONCONVEX\_FLOWS}, \\
             \forall t \in \textrm{TIMESTEPS}.
         """
         m = self.parent_block()
 
-        def _minimum_flow_rule(_, i, o, t):
+        def _minimum_flow_rule(_, i, o, p, t):
             """Rule definition for MILP minimum flow constraints."""
             expr = (
                 self.status_nominal[i, o, t] * m.flows[i, o].min[t]
-                <= m.flow[i, o, t]
+                <= m.flow[i, o, p, t]
             )
             return expr
 
-        return Constraint(self.MIN_FLOWS, m.TIMESTEPS, rule=_minimum_flow_rule)
+        return Constraint(self.MIN_FLOWS, m.TIMEINDEX, rule=_minimum_flow_rule)
 
     def _status_nominal_constraint(self):
         r"""
         .. math::
-            P_{max,status}(t) =  Y_{status}(t) \cdot P_{nom}, \\
+            status\_nominal(i, o, t) =  status(i, o, t)
+                                    \cdot nominal\_value, \\
+            \forall (i, o) \in \textrm{NONCONVEX\_FLOWS}, \\
             \forall t \in \textrm{TIMESTEPS}.
         """
         m = self.parent_block()
@@ -628,18 +690,18 @@ class NonConvexFlowBlock(ScalarBlock):
         .. automethod:: _min_downtime_constraint
 
         positive_gradient_constraint
-            .. math::
-
-                P(t) \cdot Y_{status}(t)
-                - P(t-1) \cdot Y_{status}(t-1)  \leq \
-                \dot{P}_{up}(t), \\
+            .. math:: flow(i, o, t) \cdot status(i, o, t)
+                - flow(i, o, t-1) \cdot status(i, o, t-1)  \geq \
+                positive\_gradient(i, o, t), \\
+                \forall (i, o) \in \textrm{POSITIVE\_GRADIENT\_FLOWS}, \\
                 \forall t \in \textrm{TIMESTEPS}.
 
         negative_gradient_constraint
             .. math::
-                P(t-1) \cdot Y_{status}(t-1)
-                - P(t) \cdot Y_{status}(t) \leq \
-                \dot{P}_{down}(t), \\
+                flow(i, o, t-1) \cdot status(i, o, t-1)
+                - flow(i, o, t) \cdot status(i, o, t) \geq \
+                negative\_gradient(i, o, t), \\
+                \forall (i, o) \in \textrm{NEGATIVE\_GRADIENT\_FLOWS}, \\
                 \forall t \in \textrm{TIMESTEPS}.
         """
         m = self.parent_block()
@@ -652,46 +714,106 @@ class NonConvexFlowBlock(ScalarBlock):
         self.min_downtime_constr = self._min_downtime_constraint()
 
         def _positive_gradient_flow_constraint(_):
-            r""" """
+            r"""Rule definition for positive gradient constraint."""
             for i, o in self.POSITIVE_GRADIENT_FLOWS:
-                for t in m.TIMESTEPS:
-                    if t > 0:
+                for index in range(1, len(m.TIMEINDEX) + 1):
+                    if m.TIMEINDEX[index][1] > 0:
                         lhs = (
-                            m.flow[i, o, t] * self.status[i, o, t]
-                            - m.flow[i, o, t - 1] * self.status[i, o, t - 1]
+                            m.flow[
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ]
+                            * self.status[i, o, m.TIMEINDEX[index][1]]
+                            - m.flow[
+                                i,
+                                o,
+                                m.TIMEINDEX[index - 1][0],
+                                m.TIMEINDEX[index - 1][1],
+                            ]
+                            * self.status[i, o, m.TIMEINDEX[index - 1][1]]
                         )
-                        rhs = self.positive_gradient[i, o, t]
+                        rhs = self.positive_gradient[
+                            i, o, m.TIMEINDEX[index][1]
+                        ]
                         self.positive_gradient_constr.add(
-                            (i, o, t), lhs <= rhs
+                            (
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ),
+                            lhs <= rhs,
                         )
                     else:
-                        pass  # return(Constraint.Skip)
+                        lhs = self.positive_gradient[i, o, 0]
+                        rhs = 0
+                        self.positive_gradient_constr.add(
+                            (
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ),
+                            lhs == rhs,
+                        )
 
         self.positive_gradient_constr = Constraint(
-            self.POSITIVE_GRADIENT_FLOWS, m.TIMESTEPS, noruleinit=True
+            self.POSITIVE_GRADIENT_FLOWS, m.TIMEINDEX, noruleinit=True
         )
         self.positive_gradient_build = BuildAction(
             rule=_positive_gradient_flow_constraint
         )
 
         def _negative_gradient_flow_constraint(_):
-            r""" """
+            r"""Rule definition for negative gradient constraint."""
             for i, o in self.NEGATIVE_GRADIENT_FLOWS:
-                for t in m.TIMESTEPS:
-                    if t > 0:
+                for index in range(1, len(m.TIMEINDEX) + 1):
+                    if m.TIMEINDEX[index][1] > 0:
                         lhs = (
-                            m.flow[i, o, t - 1] * self.status[i, o, t - 1]
-                            - m.flow[i, o, t] * self.status[i, o, t]
+                            m.flow[
+                                i,
+                                o,
+                                m.TIMEINDEX[index - 1][0],
+                                m.TIMEINDEX[index - 1][1],
+                            ]
+                            * self.status[i, o, m.TIMEINDEX[index - 1][1]]
+                            - m.flow[
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ]
+                            * self.status[i, o, m.TIMEINDEX[index][1]]
                         )
-                        rhs = self.negative_gradient[i, o, t]
+                        rhs = self.negative_gradient[
+                            i, o, m.TIMEINDEX[index][1]
+                        ]
                         self.negative_gradient_constr.add(
-                            (i, o, t), lhs <= rhs
+                            (
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ),
+                            lhs <= rhs,
                         )
                     else:
-                        pass  # return(Constraint.Skip)
+                        lhs = self.negative_gradient[i, o, 0]
+                        rhs = 0
+                        self.negative_gradient_constr.add(
+                            (
+                                i,
+                                o,
+                                m.TIMEINDEX[index][0],
+                                m.TIMEINDEX[index][1],
+                            ),
+                            lhs == rhs,
+                        )
 
         self.negative_gradient_constr = Constraint(
-            self.NEGATIVE_GRADIENT_FLOWS, m.TIMESTEPS, noruleinit=True
+            self.NEGATIVE_GRADIENT_FLOWS, m.TIMEINDEX, noruleinit=True
         )
         self.negative_gradient_build = BuildAction(
             rule=_negative_gradient_flow_constraint

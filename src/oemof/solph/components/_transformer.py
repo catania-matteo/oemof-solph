@@ -13,8 +13,7 @@ SPDX-FileCopyrightText: Stephan Günther
 SPDX-FileCopyrightText: Birgit Schachler
 SPDX-FileCopyrightText: jnnr
 SPDX-FileCopyrightText: jmloenneberga
-SPDX-FileCopyrightText: David Fuhrländer
-SPDX-FileCopyrightText: Johannes Röder
+SPDX-FileCopyrightText: Johannes Kochems
 
 SPDX-License-Identifier: MIT
 
@@ -25,31 +24,20 @@ from pyomo.core import BuildAction
 from pyomo.core import Constraint
 from pyomo.core.base.block import ScalarBlock
 
-from oemof.solph._helpers import warn_if_missing_attribute
+from oemof.solph._helpers import check_node_object_for_missing_attribute
 from oemof.solph._plumbing import sequence
 
 
 class Transformer(on.Transformer):
     """A linear converter object with n inputs and n outputs.
 
-    Node object that relates any number of inflow and outflows with
-    conversion factors. Inputs and outputs must be given as dictinaries.
-
     Parameters
     ----------
-    inputs : dict
-        Dictionary with inflows. Keys must be the starting node(s) of the
-        inflow(s).
-    outputs : dict
-        Dictionary with outflows. Keys must be the ending node(s) of the
-        outflow(s).
     conversion_factors : dict
         Dictionary containing conversion factors for conversion of each flow.
-        Keys must be the connected nodes (typically Buses).
-        The dictionary values can either be a scalar or an iterable with
-        individual conversion factors for each time step.
-        Default: 1. If no conversion_factor is given for an in- or outflow, the
-        conversion_factor is set to 1.
+        Keys are the connected bus objects.
+        The dictionary values can either be a scalar or an iterable with length
+        of time horizon for simulation.
 
     Examples
     --------
@@ -90,38 +78,15 @@ class Transformer(on.Transformer):
      * :py:class:`~oemof.solph.components._transformer.TransformerBlock`
     """
 
-    def __init__(
-        self,
-        label=None,
-        inputs=None,
-        outputs=None,
-        conversion_factors=None,
-        custom_attributes=None,
-    ):
-        self.label = label
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
-        if inputs is None:
-            warn_if_missing_attribute(self, "inputs")
-            inputs = {}
-        if outputs is None:
-            warn_if_missing_attribute(self, "outputs")
-            outputs = {}
-
-        if custom_attributes is None:
-            custom_attributes = {}
-
-        super().__init__(
-            label=label,
-            inputs=inputs,
-            outputs=outputs,
-            **custom_attributes,
-        )
-
-        if conversion_factors is None:
-            conversion_factors = {}
+        check_node_object_for_missing_attribute(self, "inputs")
+        check_node_object_for_missing_attribute(self, "outputs")
 
         self.conversion_factors = {
-            k: sequence(v) for k, v in conversion_factors.items()
+            k: sequence(v)
+            for k, v in kwargs.get("conversion_factors", {}).items()
         }
 
         missing_conversion_factor_keys = (
@@ -136,17 +101,23 @@ class Transformer(on.Transformer):
 
 
 class TransformerBlock(ScalarBlock):
-    r"""
-    Block for the linear relation of nodes with type
-    :class:`~oemof.solph.network.transformer.Transformer`
+    r"""Block for the linear relation of nodes with type
+    :class:`~oemof.solph.components._transformer.TransformerBlock`
+
+    **The following sets are created:** (-> see basic sets at
+    :class:`.Model` )
+
+    TRANSFORMERS
+        A set with all
+        :class:`~oemof.solph.components._transformer.Transformer` objects.
 
     **The following constraints are created:**
 
     Linear relation `om.Transformer.relation[i,o,t]`
         .. math::
-            P_{i}(t) \cdot \eta_{o}(t) =
-            P_{o}(t) \cdot \eta_{i}(t), \\
-            \forall t \in \textrm{TIMESTEPS}, \\
+            P_{i}(p, t) \cdot \eta_{o}(t) =
+            P_{o}(p, t) \cdot \eta_{i}(t), \\
+            \forall p, t \in \textrm{TIMEINDEX}, \\
             \forall i \in \textrm{INPUTS}, \\
             \forall o \in \textrm{OUTPUTS}
 
@@ -158,15 +129,15 @@ class TransformerBlock(ScalarBlock):
     constraints.
 
     The index :math: n is the index for the Transformer node itself. Therefore,
-    a `flow[i, n, t]` is a flow from the Bus i to the Transformer n at
-    time step t.
+    a `flow[i, n, p, t]` is a flow from the Bus i to the Transformer n at
+    time index p, t.
 
     ======================  ============================  ====================
     symbol                  attribute                     explanation
     ======================  ============================  ====================
-    :math:`P_{i}(t)`        `flow[i, n, t]`               Transformer, inflow
+    :math:`P_{i,n}(p, t)`   `flow[i, n, p, t]`            Transformer, inflow
 
-    :math:`P_{o}(t)`        `flow[n, o, t]`               Transformer, outflow
+    :math:`P_{n,o}(p, t)`   `flow[n, o, p, t]`            Transformer, outflow
 
     :math:`\eta_{i}(t)`     `conversion_factor[i, n, t]`  Inflow, efficiency
 
@@ -205,8 +176,8 @@ class TransformerBlock(ScalarBlock):
 
         self.relation = Constraint(
             [
-                (n, i, o, t)
-                for t in m.TIMESTEPS
+                (n, i, o, p, t)
+                for p, t in m.TIMEINDEX
                 for n in group
                 for o in out_flows[n]
                 for i in in_flows[n]
@@ -215,17 +186,17 @@ class TransformerBlock(ScalarBlock):
         )
 
         def _input_output_relation(block):
-            for t in m.TIMESTEPS:
+            for p, t in m.TIMEINDEX:
                 for n in group:
                     for o in out_flows[n]:
                         for i in in_flows[n]:
                             try:
                                 lhs = (
-                                    m.flow[i, n, t]
+                                    m.flow[i, n, p, t]
                                     * n.conversion_factors[o][t]
                                 )
                                 rhs = (
-                                    m.flow[n, o, t]
+                                    m.flow[n, o, p, t]
                                     * n.conversion_factors[i][t]
                                 )
                             except ValueError:
@@ -235,6 +206,6 @@ class TransformerBlock(ScalarBlock):
                                         n.label, o.label
                                     ),
                                 )
-                            block.relation.add((n, i, o, t), (lhs == rhs))
+                            block.relation.add((n, i, o, p, t), (lhs == rhs))
 
         self.relation_build = BuildAction(rule=_input_output_relation)

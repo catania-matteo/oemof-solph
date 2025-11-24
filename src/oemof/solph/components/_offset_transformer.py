@@ -12,6 +12,7 @@ SPDX-FileCopyrightText: jnnr
 SPDX-FileCopyrightText: Stephan Günther
 SPDX-FileCopyrightText: FabianTU
 SPDX-FileCopyrightText: Johannes Röder
+SPDX-FileCopyrightText: Johannes Kochems
 
 SPDX-License-Identifier: MIT
 
@@ -22,16 +23,16 @@ from pyomo.core.base.block import ScalarBlock
 from pyomo.environ import Constraint
 from pyomo.environ import Set
 
-from oemof.solph._plumbing import sequence
+from oemof.solph._plumbing import sequence as solph_sequence
 
 
 class OffsetTransformer(network.Transformer):
-    """An object with one input and one output and two coefficients to model
-    part load behaviour.
+    """An object with one input and one output.
 
     Parameters
     ----------
-    coefficients : tuple, (:math:`C_0(t)`, :math:`C_1(t)`)
+
+    coefficients : tuple
         Tuple containing the first two polynomial coefficients
         i.e. the y-intersection and slope of a linear equation.
         The tuple values can either be a scalar or a sequence with length
@@ -62,25 +63,13 @@ class OffsetTransformer(network.Transformer):
     <class 'oemof.solph.components._offset_transformer.OffsetTransformer'>
     """  # noqa: E501
 
-    def __init__(
-        self,
-        inputs,
-        outputs,
-        label=None,
-        coefficients=None,
-        custom_attributes=None,
-    ):
-        if custom_attributes is None:
-            custom_attributes = {}
-        super().__init__(
-            inputs=inputs,
-            outputs=outputs,
-            label=label,
-            **custom_attributes,
-        )
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
-        if coefficients is not None:
-            self.coefficients = tuple([sequence(i) for i in coefficients])
+        if kwargs.get("coefficients") is not None:
+            self.coefficients = tuple(
+                [solph_sequence(i) for i in kwargs.get("coefficients")]
+            )
             if len(self.coefficients) != 2:
                 raise ValueError(
                     "Two coefficients or coefficient series have to be given."
@@ -113,25 +102,25 @@ class OffsetTransformerBlock(ScalarBlock):
 
     .. math::
         &
-        P_{out}(t) = C_1(t) \cdot P_{in}(t) + C_0(t) \cdot Y(t) \\
+        P_{out}(p, t) = C_1(t) \cdot P_{in}(p, t) + C_0(t) \cdot Y(t) \\
 
 
-    The symbols used are defined as follows (with Variables (V) and Parameters (P)):
+    .. csv-table:: Variables (V) and Parameters (P)
+        :header: "symbol", "attribute", "type", "explanation"
+        :widths: 1, 1, 1, 1
 
-    +--------------------+------------------------+------+--------------------------------------------+
-    | symbol             | attribute              | type | explanation                                |
-    +====================+========================+======+============================================+
-    | :math:`P_{out}(t)` | `flow[n,o,t]`          | V    | Outflow of transformer                     |
-    +--------------------+------------------------+------+--------------------------------------------+
-    | :math:`P_{in}(t)`  | `flow[i,n,t]`          | V    | Inflow of transformer                      |
-    +--------------------+------------------------+------+--------------------------------------------+
-    | :math:`Y(t)`       | `status[i,n,t]`        | V    | Binary status variable of nonconvex inflow |
-    +--------------------+------------------------+------+--------------------------------------------+
-    | :math:`C_1(t)`     | `coefficients[1][n,t]` | P    | Linear coefficient 1 (slope)               |
-    +--------------------+------------------------+------+--------------------------------------------+
-    | :math:`C_0(t)`     | `coefficients[0][n,t]` | P    | Linear coefficient 0 (y-intersection)      |
-    +--------------------+------------------------+------+--------------------------------------------+
-    """  # noqa: E501
+        ":math:`P_{out}(p, t)`", "`flow[n, o, p, t]`", "V", "Power of output"
+        ":math:`P_{in}(p, t)`", "`flow[i, n, p, t]`", "V","Power of input"
+        ":math:`Y(t)`", "`status[i, n, t]`", "V","binary
+        status variable of nonconvex input flow "
+        ":math:`C_1(t)`", "`coefficients[1][n, t]`", "P", "linear
+        coefficient 1 (slope)"
+        ":math:`C_0(t)`", "`coefficients[0][n, t]`", "P", "linear
+        coefficient 0 (y-intersection)"
+
+
+    """
+
     CONSTRAINT_GROUP = True
 
     def __init__(self, *args, **kwargs):
@@ -156,19 +145,19 @@ class OffsetTransformerBlock(ScalarBlock):
 
         self.OFFSETTRANSFORMERS = Set(initialize=[n for n in group])
 
-        def _relation_rule(block, n, t):
+        def _relation_rule(block, n, p, t):
             """Link binary input and output flow to component outflow."""
             expr = 0
-            expr += -m.flow[n, list(n.outputs.keys())[0], t]
+            expr += -m.flow[n, list(n.outputs.keys())[0], p, t]
             expr += (
-                m.flow[list(n.inputs.keys())[0], n, t] * n.coefficients[1][t]
+                m.flow[list(n.inputs.keys())[0], n, p, t]
+                * n.coefficients[1][t]
             )
             expr += (
                 m.NonConvexFlowBlock.status[list(n.inputs.keys())[0], n, t]
-                * n.coefficients[0][t]
-            )
+            ) * n.coefficients[0][t]
             return expr == 0
 
         self.relation = Constraint(
-            self.OFFSETTRANSFORMERS, m.TIMESTEPS, rule=_relation_rule
+            self.OFFSETTRANSFORMERS, m.TIMEINDEX, rule=_relation_rule
         )

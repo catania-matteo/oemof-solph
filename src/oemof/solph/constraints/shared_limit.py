@@ -33,21 +33,19 @@ def shared_limit(
     Parameters
     ----------
     model : oemof.solph.Model
-        Model to which the constraint is added
+        Model to which the constraint is added.
     limit_name : string
         Name of the constraint to create
     quantity : pyomo.core.base.var.IndexedVar
         Shared Pyomo variable for all components of a type.
-        (:math:`v_i(t)`)
     components : list of components
         list of components of the same type
     weights : list of numeric values
         has to have the same length as the list of components
-        (:math:`w_i(t)`)
     lower_limit : numeric
-        the lower limit (:math:`l_\mathrm{low}`)
+        the lower limit
     upper_limit : numeric
-        the lower limit (:math:`l_\mathrm{up}`)
+        the upper limit
 
     Examples
     --------
@@ -68,14 +66,12 @@ def shared_limit(
     ...     label="Party1Storage",
     ...     nominal_storage_capacity=5,
     ...     inputs={b1: solph.flows.Flow()},
-    ...     outputs={b1: solph.flows.Flow()}
-    ... )
+    ...     outputs={b1: solph.flows.Flow()})
     >>> storage2 = solph.components.GenericStorage(
     ...     label="Party2Storage",
     ...     nominal_storage_capacity=5,
     ...     inputs={b1: solph.flows.Flow()},
-    ...     outputs={b1: solph.flows.Flow()}
-    ... )
+    ...     outputs={b1: solph.flows.Flow()})
     >>> energysystem.add(b1, b2, storage1, storage2)
     >>> components = [storage1, storage2]
     >>> model = solph.Model(energysystem)
@@ -83,8 +79,7 @@ def shared_limit(
     ...    model,
     ...    model.GenericStorageBlock.storage_content,
     ...    "limit_storage", components,
-    ...    [1, 1], upper_limit=5
-    ... )
+    ...    [1, 1], upper_limit=5)
     """
 
     setattr(model, limit_name, po.Var(model.TIMESTEPS))

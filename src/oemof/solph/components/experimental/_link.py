@@ -1,26 +1,16 @@
 # -*- coding: utf-8 -*-
-
 """
-In-development component to add some intelligence
-to connection between two Nodes.
+Created on Tue Sep 19 12:26:30 2023
 
-SPDX-FileCopyrightText: Uwe Krien <krien@uni-bremen.de>
-SPDX-FileCopyrightText: Simon Hilpert
-SPDX-FileCopyrightText: Cord Kaldemeyer
-SPDX-FileCopyrightText: Patrik Schönfeldt
-SPDX-FileCopyrightText: Johannes Röder
-SPDX-FileCopyrightText: jakob-wo
-SPDX-FileCopyrightText: gplssm
-SPDX-FileCopyrightText: jnnr
-
-SPDX-License-Identifier: MIT
-
+@author: Matteo Catania
 """
 from warnings import warn
 
 from oemof.network import network as on
 from oemof.tools import debugging
+from pyomo.core import Binary
 from pyomo.core import Set
+from pyomo.core import Var
 from pyomo.core.base.block import ScalarBlock
 from pyomo.environ import BuildAction
 from pyomo.environ import Constraint
@@ -44,33 +34,8 @@ class Link(on.Transformer):
     Notes
     -----
     The sets, variables, constraints and objective parts are created
-     * :py:class:`~oemof.solph.components.experimental._link.LinkBlock`
+     * :py:class:`~oemof.solph.custom.link.LinkBlock`
 
-    Examples
-    --------
-
-    >>> from oemof import solph
-    >>> bel0 = solph.buses.Bus(label="el0")
-    >>> bel1 = solph.buses.Bus(label="el1")
-
-    >>> link = solph.components.experimental.Link(
-    ...    label="transshipment_link",
-    ...    inputs={bel0: solph.flows.Flow(nominal_value=4),
-    ...            bel1: solph.flows.Flow(nominal_value=2)},
-    ...    outputs={bel0: solph.flows.Flow(),
-    ...             bel1: solph.flows.Flow()},
-    ...    conversion_factors={(bel0, bel1): 0.8, (bel1, bel0): 0.9})
-    >>> print(sorted([x[1][5] for x in link.conversion_factors.items()]))
-    [0.8, 0.9]
-
-    >>> type(link)
-    <class 'oemof.solph.components.experimental._link.Link'>
-
-    >>> sorted([str(i) for i in link.inputs])
-    ['el0', 'el1']
-
-    >>> link.conversion_factors[(bel0, bel1)][3]
-    0.8
     """
 
     def __init__(self, *args, **kwargs):
@@ -80,22 +45,18 @@ class Link(on.Transformer):
             k: sequence(v)
             for k, v in kwargs.get("conversion_factors", {}).items()
         }
+        
+        self.area_limit =kwargs.get("area_limit", 0)
+        self.max_percentage_h2 =kwargs.get("max_percentage_h2", 0)
 
-        msg = (
-            "Component `Link` should have exactly "
-            + "2 inputs, 2 outputs, and 2 "
-            + "conversion factors connecting these. You are initializing "
-            + "a `Link`without obeying this specification. "
-            + "If this is intended and you know what you are doing you can "
-            + "disable the SuspiciousUsageWarning globally."
+        wrong_args_message = (
+            "Component `Link` must have exactly"
+            + "2 inputs, 2 outputs, and 2"
+            + "conversion factors connecting these."
         )
-
-        if (
-            len(self.inputs) != 2
-            or len(self.outputs) != 2
-            or len(self.conversion_factors) != 2
-        ):
-            warn(msg, debugging.SuspiciousUsageWarning)
+        assert len(self.inputs) == 2, wrong_args_message
+        assert len(self.outputs) == 2, wrong_args_message
+        assert len(self.conversion_factors) == 2, wrong_args_message
 
     def constraint_group(self):
         return LinkBlock
@@ -103,19 +64,14 @@ class Link(on.Transformer):
 
 class LinkBlock(ScalarBlock):
     r"""Block for the relation of nodes with type
-    :class:`~oemof.solph.components.experimental.Link`
+    :class:`~oemof.solph.custom.Link`
 
     Note: This component is experimental. Use it with care.
 
     **The following constraints are created:**
 
-    .. _Link-equations:
-
-    .. math::
-        &
-        (1) \qquad P_{\mathrm{in},n}(t) = c_n(t) \times P_{\mathrm{out},n}(t)
-            \quad \forall t \in T, \forall n in {1,2} \\
-        &
+    TODO: Add description for constraints
+    TODO: Add tests
 
     """
     CONSTRAINT_GROUP = True
@@ -129,7 +85,7 @@ class LinkBlock(ScalarBlock):
         Parameters
         ----------
         group : list
-            List of oemof.solph.components.experimental.Link objects for which
+            List of oemof.solph.custom.Link objects for which
             the relation of inputs and outputs is createdBuildAction
             e.g. group = [link1, link2, link3, ...]. The components inside
             the list need to hold an attribute `conversion_factors` of type
@@ -141,22 +97,30 @@ class LinkBlock(ScalarBlock):
         m = self.parent_block()
 
         all_conversions = {}
+        gas_factor = 0.0645
+        h2_factor = 0.215
         for n in group:
             all_conversions[n] = {
                 k: v for k, v in n.conversion_factors.items()
             }
 
-        self.LINKS = Set(initialize=[g for g in group])
-
         def _input_output_relation(block):
-            for t in m.TIMESTEPS:
+            for p, t in m.TIMEINDEX:
                 for n, conversion in all_conversions.items():
                     for cidx, c in conversion.items():
                         try:
-                            expr = (
-                                m.flow[n, cidx[1], t]
-                                == c[t] * m.flow[cidx[0], n, t]
-                            )
+                            
+                           lhs = (
+                               m.flow[cidx[0], n, p, t]
+                               * c[t]
+                           )
+                           rhs = (
+                               m.flow[n, cidx[1], p, t]
+                               / c[t]
+                           ) 
+                                                    
+                           expr =(lhs == rhs) 
+                           
                         except ValueError:
                             raise ValueError(
                                 "Error in constraint creation",
@@ -164,15 +128,96 @@ class LinkBlock(ScalarBlock):
                                     cidx[0], cidx[1], n
                                 ),
                             )
-                        block.relation.add((n, cidx[0], cidx[1], t), (expr))
+                        block.relation.add((n, cidx[0], cidx[1], p, t), (expr))
 
         self.relation = Constraint(
             [
-                (n, cidx[0], cidx[1], t)
-                for t in m.TIMESTEPS
+                (n, cidx[0], cidx[1], p, t)
+                for p, t in m.TIMEINDEX
                 for n, conversion in all_conversions.items()
                 for cidx, c in conversion.items()
             ],
-            noruleinit=True,
+            noruleinit=True, 
         )
         self.relation_build = BuildAction(rule=_input_output_relation)
+        
+        
+        def _area_limit_relation(block):
+            for p, t in m.TIMEINDEX:
+                for n, conversion in all_conversions.items():
+                    a=0
+                    
+                    for cidx, c in conversion.items():
+                       
+                       if a ==0:
+                           lhs1 = (
+                               m.flow[cidx[0], n, p, t]
+                               * gas_factor
+                           )
+                       else:
+                          lhs2 = (
+                              m.flow[cidx[0],n, p, t]
+                              * h2_factor
+                          )
+                       a=a+1
+                        
+                    rhs = n.area_limit
+                    expr = (lhs1+lhs2 <= rhs)
+                    block.relation_area.add((n, p, t), (expr))
+
+
+        self.relation_area = Constraint(
+            [
+                (n, p, t)
+                for p, t in m.TIMEINDEX
+                for n, conversion in all_conversions.items()
+                
+            ],
+            noruleinit=True, 
+        )
+        self.relation_area_build = BuildAction(rule=_area_limit_relation)
+        
+        def _concentration_relation(block):
+            for p, t in m.TIMEINDEX:
+                for n, conversion in all_conversions.items():
+                    a=0
+                   
+                    for cidx, c in conversion.items():
+                      
+                       if a ==0:
+                           lhs1 = (
+                               m.flow[cidx[0], n, p, t]
+                               * gas_factor
+                           )
+                       else:
+                          lhs2 = (
+                              m.flow[cidx[0],n, p, t]
+                              * h2_factor
+                          )
+                       a=a+1
+                       
+                    #rhs = n.area_limit
+                    rhs = lhs1 +lhs2
+                    expr = (lhs2 <= rhs * n.max_percentage_h2[p])
+                    block.relation_concentration.add((n, p, t), (expr))
+
+
+        self.relation_concentration = Constraint(
+            [
+                (n, p, t)
+                for p, t in m.TIMEINDEX
+                for n, conversion in all_conversions.items()
+               
+            ],
+            noruleinit=True, 
+        )
+        self.relation_concentration_build = BuildAction(rule=_concentration_relation) 
+        
+
+
+
+
+
+
+
+

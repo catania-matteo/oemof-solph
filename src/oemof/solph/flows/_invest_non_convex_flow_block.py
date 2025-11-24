@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 
 """Creating sets, variables, constraints and parts of the objective function
-for Flow objects with both Nonconvex and Investment options.
+for InvestNonConvexFlowBlock objects with both Nonconvex and Investment
+options.
 
 SPDX-FileCopyrightText: Uwe Krien <krien@uni-bremen.de>
 SPDX-FileCopyrightText: Simon Hilpert
@@ -18,6 +19,7 @@ SPDX-License-Identifier: MIT
 
 """
 from pyomo.core import Binary
+from pyomo.core import BuildAction
 from pyomo.core import Constraint
 from pyomo.core import Expression
 from pyomo.core import NonNegativeReals
@@ -34,6 +36,26 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
     .. automethod:: _create_sets
 
     .. automethod:: _objective_expression
+
+
+    **The following parts of the objective function are created similar
+    to the <class 'oemof.solph.flows.NonConvexFlow'> class:**
+
+    If `nonconvex.startup_costs` is set by the user:
+        .. math::
+            \sum_{i, o \in STARTUPFLOWS} \sum_t  startup(i, o, t) \
+            \cdot startup\_costs(i, o)
+
+    If `nonconvex.shutdown_costs` is set by the user:
+        .. math::
+            \sum_{i, o \in SHUTDOWNFLOWS} \sum_t shutdown(i, o, t) \
+            \cdot shutdown\_costs(i, o)
+
+    **The following parts of the objective function are created similar
+    to the <class 'oemof.solph.flows.InvestmentFlow'> class:**
+
+    .. math::
+        P_{invest} \cdot c_{invest,var}
     """
 
     def __init__(self, *args, **kwargs):
@@ -60,12 +82,50 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         """
         Creates all sets for investment non-convex flows.
 
-        INVEST_NON_CONVEX_FLOWS
-            A set of flows with the attribute `nonconvex` of type
-            :class:`.options.NonConvex` and the attribute `invest`
-            of type :class:`.options.Invest`.
+        .. glossary::
 
-        .. automethod:: _sets_for_non_convex_flows
+            INVEST_NON_CONVEX_FLOWS
+                A set of flows with the attribute `nonconvex` of type
+                :class:`.options.NonConvex` and the attribute `invest`
+                of type :class:`.options.Invest`.
+
+            MIN_FLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute `min`
+                being not None in the first timestep.
+
+            STARTUPFLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `maximum_startups` or `startup_costs`
+                being not None.
+
+            MAXSTARTUPFLOWS
+                A subset of set STARTUPFLOWS with the attribute
+                `maximum_startups` being not None.
+
+            SHUTDOWNFLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `maximum_shutdowns` or `shutdown_costs`
+                being not None.
+
+            MAXSHUTDOWNFLOWS
+                A subset of set SHUTDOWNFLOWS with the attribute
+                `maximum_shutdowns` being not None.
+
+            MINUPTIMEFLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `minimum_uptime` being not None.
+
+            MINDOWNTIMEFLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `minimum_downtime` being not None.
+
+            POSITIVE_GRADIENT_FLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `positive_gradient` being not None.
+
+            NEGATIVE_GRADIENT_FLOWS
+                A subset of set NONCONVEX_FLOWS with the attribute
+                `negative_gradient` being not None.
         """
         self.INVEST_NON_CONVEX_FLOWS = Set(
             initialize=[(g[0], g[1]) for g in group]
@@ -78,11 +138,11 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         Status variable (binary) `om.InvestNonConvexFlowBlock.status`:
             Variable indicating if flow is >= 0 indexed by FLOWS
 
-        :math::`P_{invest}` `InvestNonConvexFlowBlock.invest`
+        :math:`P_{invest}` `InvestNonConvexFlowBlock.invest`
             Value of the investment variable, i.e. equivalent to the nominal
             value of the flows after optimization.
 
-        :math::`status\_nominal(i,o,t)` (non-negative real number)
+        :math:`status\_nominal(i,o,t)` (non-negative real number)
             New paramater representing the multiplication of `P_{invest}`
             (from the <class 'oemof.solph.flows.InvestmentFlow'>) and
             `status(i,o,t)` (from the
@@ -105,14 +165,15 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         # Investment-related variable similar to the
         # <class 'oemof.solph.flows.InvestmentFlow'> class.
 
-        def _investvar_bound_rule(block, i, o):
+        def _investvar_bound_rule(block, i, o, p):
             """Rule definition for bounds of the invest variable."""
             if (i, o) in self.INVEST_NON_CONVEX_FLOWS:
-                return 0, m.flows[i, o].investment.maximum
+                return 0, m.flows[i, o].investment.maximum[p]
 
         # Create the `invest` variable for the nonconvex investment flow.
         self.invest = Var(
             self.INVEST_NON_CONVEX_FLOWS,
+            m.PERIODS,
             within=NonNegativeReals,
             bounds=_investvar_bound_rule,
         )
@@ -148,7 +209,7 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         The resulting constraint is equivalent to
 
         .. math::
-            status\_nominal(i,o,t) = Y_{status}(t) \cdot P_{invest}.
+            status\_nominal(i,o,t) = status(i,o,t) \cdot P_{invest}.
 
         However, :math:`status` and :math:`invest` are variables
         (binary and continuous, respectively).
@@ -184,20 +245,20 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         r"""
         .. math::
             status\_nominal(i,o,t)
-            \leq Y_{status}(t) \cdot P_{invest, max}\quad (1)
+            \leq status(i,o,t) \cdot P_{invest, max}\quad (1)
         """
         m = self.parent_block()
 
-        def _linearization_rule_invest_non_convex_one(_, i, o, t):
+        def _linearization_rule_invest_non_convex_one(_, i, o, p, t):
             expr = (
-                self.status[i, o, t] * m.flows[i, o].investment.maximum
+                self.status[i, o, t] * m.flows[i, o].investment.maximum[p]
                 >= self.status_nominal[i, o, t]
             )
             return expr
 
         return Constraint(
             self.MIN_FLOWS,
-            m.TIMESTEPS,
+            m.TIMEINDEX,
             rule=_linearization_rule_invest_non_convex_one,
         )
 
@@ -209,13 +270,13 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
 
         m = self.parent_block()
 
-        def _linearization_rule_invest_non_convex_two(_, i, o, t):
-            expr = self.invest[i, o] >= self.status_nominal[i, o, t]
+        def _linearization_rule_invest_non_convex_two(_, i, o, p, t):
+            expr = self.invest[i, o, p] >= self.status_nominal[i, o, t]
             return expr
 
         return Constraint(
             self.MIN_FLOWS,
-            m.TIMESTEPS,
+            m.TIMEINDEX,
             rule=_linearization_rule_invest_non_convex_two,
         )
 
@@ -223,41 +284,28 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         r"""
         .. math::
             status\_nominal(i,o,t) \geq
-            P_{invest} - (1 - Y_{status}(t)) \cdot P_{invest, max}\quad (3)
+            P_{invest} - (1 - status(i,o,t)) \cdot P_{invest, max}\quad (3)
         """
 
         m = self.parent_block()
 
-        def _linearization_rule_invest_non_convex_three(_, i, o, t):
+        def _linearization_rule_invest_non_convex_three(_, i, o, p, t):
             expr = (
-                self.invest[i, o]
-                - (1 - self.status[i, o, t]) * m.flows[i, o].investment.maximum
+                self.invest[i, o, p]
+                - (1 - self.status[i, o, t])
+                * m.flows[i, o].investment.maximum[p]
                 <= self.status_nominal[i, o, t]
             )
             return expr
 
         return Constraint(
             self.MIN_FLOWS,
-            m.TIMESTEPS,
+            m.TIMEINDEX,
             rule=_linearization_rule_invest_non_convex_three,
         )
 
     def _objective_expression(self):
-        r"""Objective expression for nonconvex investment flows.
-
-            If `nonconvex.startup_costs` is set by the user:
-                .. math::
-                    \sum_{i, o \in STARTUPFLOWS} \sum_t  startup(i, o, t) \
-                    \cdot c_{startup}
-
-            If `nonconvex.shutdown_costs` is set by the user:
-                .. math::
-                    \sum_{i, o \in SHUTDOWNFLOWS} \sum_t shutdown(i, o, t) \
-                    \cdot c_{shutdown}
-
-            .. math::
-                P_{invest} \cdot c_{invest,var}
-        """
+        r"""Objective expression for nonconvex investment flows."""
         if not hasattr(self, "INVEST_NON_CONVEX_FLOWS"):
             return 0
 
@@ -270,10 +318,11 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         investment_costs = 0
 
         for i, o in self.INVEST_NON_CONVEX_FLOWS:
-            investment_costs += (
-                self.invest[i, o] * m.flows[i, o].investment.ep_costs
-                + m.flows[i, o].investment.offset
-            )
+            for p in m.PERIODS:
+                investment_costs += (
+                    self.invest[i, o, p] * m.flows[i, o].investment.ep_costs[p]
+                    + m.flows[i, o].investment.offset[p]
+                )
 
         self.investment_costs = Expression(expr=investment_costs)
 
@@ -292,12 +341,22 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         """
         m = self.parent_block()
 
-        def _min_invest_rule(_, i, o):
+        def _min_invest_rule(_):
             """Rule definition for applying a minimum investment"""
-            expr = m.flows[i, o].investment.minimum <= self.invest[i, o]
-            return expr
+            for i, o in self.INVEST_NON_CONVEX_FLOWS:
+                for p in m.PERIODS:
+                    expr = (
+                        m.flows[i, o].investment.minimum[p]
+                        <= self.invest[i, o, p]
+                    )
+                    self.minimum_investment.add((i, o, p), expr)
 
-        return Constraint(self.INVEST_NON_CONVEX_FLOWS, rule=_min_invest_rule)
+        self.minimum_investment = Constraint(
+            self.INVEST_NON_CONVEX_FLOWS, m.PERIODS, noruleinit=True
+        )
+        self.minimum_rule_build = BuildAction(rule=_min_invest_rule)
+
+        return self.minimum_investment
 
     def _maximum_invest_constraint(self):
         r"""
@@ -306,9 +365,19 @@ class InvestNonConvexFlowBlock(NonConvexFlowBlock):
         """
         m = self.parent_block()
 
-        def _max_invest_rule(_, i, o):
+        def _max_invest_rule(_):
             """Rule definition for applying a minimum investment"""
-            expr = self.invest[i, o] <= m.flows[i, o].investment.maximum
-            return expr
+            for i, o in self.INVEST_NON_CONVEX_FLOWS:
+                for p in m.PERIODS:
+                    expr = (
+                        self.invest[i, o, p]
+                        <= m.flows[i, o].investment.maximum[p]
+                    )
+                    self.maximum_investment.add((i, o, p), expr)
 
-        return Constraint(self.INVEST_NON_CONVEX_FLOWS, rule=_max_invest_rule)
+        self.maximum_investment = Constraint(
+            self.INVEST_NON_CONVEX_FLOWS, m.PERIODS, noruleinit=True
+        )
+        self.maximum_rule_build = BuildAction(rule=_max_invest_rule)
+
+        return self.maximum_investment

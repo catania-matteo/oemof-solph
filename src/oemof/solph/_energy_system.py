@@ -8,18 +8,19 @@ SPDX-FileCopyrightText: Simon Hilpert
 SPDX-FileCopyrightText: Cord Kaldemeyer
 SPDX-FileCopyrightText: Stephan Günther
 SPDX-FileCopyrightText: Birgit Schachler
+SPDX-FileCopyrightText: Johannes Kochems
 
 SPDX-License-Identifier: MIT
 
 """
 
 import calendar
-import datetime
 import warnings
 
 import numpy as np
 import pandas as pd
 from oemof.network import energy_system as es
+from oemof.tools import debugging
 
 
 class EnergySystem(es.EnergySystem):
@@ -48,6 +49,21 @@ class EnergySystem(es.EnergySystem):
         is unknown so it does only work for an equidistant DatetimeIndex with
         a 'freq' attribute that is not None. The parameter has no effect on the
         timeincrement parameter.
+
+    multi_period : boolean
+        If True, a multi-period model is used; defaults to False
+
+    periods : dict
+        The periods of a multi-period model;
+        Keys are the numbers of the respective period, starting with zero,
+        values are pd.date_range objects carrying the timeindex for the
+        respective period;
+        For a standard model, periods only holds one entry, i.e. {0: 0}
+
+    freq : str
+        The frequency of a multi-period model;
+        Defaults to "H"
+
     kwargs
     """
 
@@ -56,6 +72,15 @@ class EnergySystem(es.EnergySystem):
         timeindex=None,
         timeincrement=None,
         infer_last_interval=None,
+        multi_period=False,
+        periods=None,
+        freq="H",
+        ####### aggiunta #####
+        clustering_matrix = None,
+        delta_year_periods = 1,
+        repetition_per_hour = None,
+        use_remaining_value= True,
+        ####### fine aggiunta #####
         **kwargs,
     ):
         # Doing imports at runtime is generally frowned upon, but should work
@@ -108,12 +133,20 @@ class EnergySystem(es.EnergySystem):
 
         # catch wrong combinations and infer timeincrement from timeindex.
         if timeincrement is not None and timeindex is not None:
-            msg = (
-                "Specifying the timeincrement and the timeindex parameter at "
-                "the same time is not allowed since these might be "
-                "conflicting to each other."
-            )
-            raise AttributeError(msg)
+            if not multi_period:
+                msg = (
+                    "Specifying the timeincrement and the timeindex parameter "
+                    "at the same time is not allowed since these might be "
+                    "conflicting to each other."
+                )
+                raise AttributeError(msg)
+            else:
+                msg = (
+                    "Ensure that your timeindex and timeincrement are "
+                    "consistent.\nIf you are not considering non-equidistant "
+                    "timeindices, consider only specifying a timeindex."
+                )
+                warnings.warn(msg, debugging.SuspiciousUsageWarning)
 
         elif timeindex is not None and timeincrement is None:
             df = pd.DataFrame(timeindex)
@@ -134,13 +167,138 @@ class EnergySystem(es.EnergySystem):
             timeindex=timeindex, timeincrement=timeincrement, **kwargs
         )
 
+        if multi_period:
+            msg = (
+                "CAUTION! You specified 'multi_period=True' for your "
+                "energy system.\n This will lead to creating "
+                "a multi-period optimization modeling which can be "
+                "used e.g. for long-term investment modeling.\n"
+                "Please be aware that the feature is experimental as of "
+                "now. If you find anything suspicious or any bugs, "
+                "please report them."
+            )
+            warnings.warn(msg, debugging.SuspiciousUsageWarning)
+        self.multi_period = multi_period
+        
+        ####### aggiunta #####
+        
+        self.clustering_matrix = clustering_matrix
+        self.delta_year_periods = delta_year_periods
+        self.repetition_per_hour = repetition_per_hour
+        
+        #################
+        
+        
+        self.periods = self._add_periods(periods, freq)
+        self._extract_periods_years()
+        
+        ########
+        self._extract_end_year_of_optimization()
+        self.use_remaining_value = True
+        
+        
+        ####### fine aggiunta #####
 
-def create_time_index(
-    year: int = None,
-    interval: float = 1,
-    number: int = None,
-    start: datetime.datetime or datetime.date = None,
-):
+    def _add_periods(self, periods, freq="H"):
+        """Returns periods to be added to the energy system
+
+        * For a standard model, periods only contain one value {0: 0}
+        * For a multi-period model, periods are indexed with integer values
+          starting from zero. The keys are the time indices for the resective
+          period given by a pd.date_range object. As a default,
+          each year in the timeindex is mapped to its own period.
+
+        Parameters
+        ----------
+        periods : dict
+            Periods of a (multi-period) model
+            Keys are periods as increasing integer values, starting from 0,
+            values are the periods defined by a pd.date_range object;
+            For a standard model, only one period is used.
+
+        freq : str
+            The frequency of a multi-period model;
+            Defaults to "H"
+
+        Returns
+        -------
+        periods : dict
+            Periods of the energy system (to ensure it being set)
+        """
+        if not self.multi_period:
+            periods = {0: 0}
+        elif periods is None:
+            years = sorted(list(set(getattr(self.timeindex, "year"))))
+
+            periods = {}
+            filter_series = self.timeindex.to_series()
+            for number, year in enumerate(years):
+                start = filter_series.loc[
+                    filter_series.index.year == year
+                ].min()
+                end = filter_series.loc[filter_series.index.year == year].max()
+                periods[number] = pd.date_range(start, end, freq=freq)
+        else:
+            for k in periods.keys():
+                if not isinstance(k, int):
+                    raise ValueError("Period keys must be of type int.")
+
+        return periods
+    
+    
+    ####################################
+    
+    
+    
+    def _extract_end_year_of_optimization(self):
+        """Extract the end of the optimization in years
+
+        Attribute `end_year_of_optimization` of int is set.
+        """
+        duration_last_period = 1 #self.get_period_duration(-1) originale si calcola la diff di anni nel periodo nel mio caso è 0
+        self.end_year_of_optimization = (
+            self.periods_years[len(self.periods)-1] + duration_last_period   #####nell'originale c'è -1
+        )
+        
+    def get_period_duration(self, period):
+        """Get duration of a period in full years
+
+        Parameters
+        ----------
+        period : int
+            Period for which the duration in years shall be obtained
+
+        Returns
+        -------
+        int
+            Duration of the period
+        """
+        return (
+            self.periods[period].max().year
+            - self.periods[period].min().year
+            + 1
+        )
+    ##########################
+    def _extract_periods_years(self):
+        """Map simulation years to the respective period based on time indices
+
+        Returns
+        -------
+        periods_years: dict
+            the simulation year of the start of each a period,
+            relative to the start of the optimization rund and starting with 0
+        """
+        periods_years = {0: 0}
+        if self.multi_period:
+            start_year = self.periods[0].min().year
+            for k, v in self.periods.items():
+                if k >= 1:
+                    periods_years[k] = v.min().year - start_year
+
+        self.periods_years = periods_years
+##### qua la variabile period-years mappa la differenza di anni tra un periodo e l'altro   molto interessante####
+
+def create_time_index(year, interval=1, number=None):
     """
     Create a datetime index for one year.
 
@@ -152,9 +310,8 @@ def create_time_index(
 
     Parameters
     ----------
-    year : int, datetime
-        The year of the index. If number and start is set the year parameter is
-        ignored.
+    year : int
+        The year of the index.
     interval : float
         The time interval in hours e.g. 0.5 for 30min or 2 for a two hour
         interval (default: 1).
@@ -162,9 +319,6 @@ def create_time_index(
         The number of time intervals. By default number is calculated to create
         an index of one year. For a shorter or longer period the number of
         intervals can be set by the user.
-    start : datetime.datetime or datetime.date
-        Optional start time. If start is not set, 00:00 of the first day of
-        the given year is the start time.
 
     Examples
     --------
@@ -189,6 +343,6 @@ def create_time_index(
         else:
             hoy = 8760
         number = round(hoy / interval)
-    if start is None:
-        start = f"1/1/{year}"
-    return pd.date_range(start, periods=number + 1, freq=f"{interval}H")
+    return pd.date_range(
+        f"1/1/{year}", periods=number + 1, freq=f"{interval}H"
+    )

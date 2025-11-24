@@ -11,6 +11,7 @@ SPDX-FileCopyrightText: Johannes Röder
 SPDX-FileCopyrightText: jakob-wo
 SPDX-FileCopyrightText: gplssm
 SPDX-FileCopyrightText: jnnr
+SPDX-FileCopyrightText: Johannes Kochems
 
 SPDX-License-Identifier: MIT
 
@@ -57,27 +58,9 @@ class ElectricalLine(Flow):
 
     """  # noqa: E501
 
-    def __init__(self, **kwargs):
-        super().__init__(
-            nominal_value=kwargs.get("nominal_value"),
-            variable_costs=kwargs.get("variable_costs", 0),
-            min=kwargs.get("min"),
-            max=kwargs.get("max"),
-            fix=kwargs.get("fix"),
-            positive_gradient_limit=kwargs.get("positive_gradient_limit"),
-            negative_gradient_limit=kwargs.get("negative_gradient_limit"),
-            full_load_time_max=kwargs.get("full_load_time_max"),
-            full_load_time_min=kwargs.get("full_load_time_min"),
-            integer=kwargs.get("integer", False),
-            bidirectional=kwargs.get("bidirectiona", False),
-            investment=kwargs.get("investment"),
-            nonconvex=kwargs.get("nonconvex"),
-            custom_attributes=kwargs.get("costom_attributes"),
-        )
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.reactance = solph_sequence(kwargs.get("reactance", 0.00001))
-
-        self.input = kwargs.get("input")
-        self.output = kwargs.get("output")
 
         # set input / output flow values to -1 by default if not set by user
         if self.nonconvex is not None:
@@ -106,10 +89,10 @@ class ElectricalLineBlock(ScalarBlock):
 
     Linear relation :attr:`om.ElectricalLine.electrical_flow[n,t]`
         .. math::
-            flow(n, o, t) =  1 / reactance(n, t) \\cdot ()
-            voltage_angle(i(n), t) - volatage_angle(o(n), t), \\
-            \forall t \\in \\textrm{TIMESTEPS}, \\
-            \forall n \\in \\textrm{ELECTRICAL\_LINES}.
+            flow(n, o, p, t) =  1 / reactance(n, t) \cdot
+            voltage\_angle(i(n), t) - voltage\_angle(o(n), t), \\
+            \forall p, t \in \textrm{TIMEINDEX}, \\
+            \forall n \in \textrm{ELECTRICAL\_LINES}.
 
     TODO: Add equate constraint of flows
 
@@ -169,13 +152,13 @@ class ElectricalLineBlock(ScalarBlock):
             bus.slack = True
 
         def _voltage_angle_relation(block):
-            for t in m.TIMESTEPS:
+            for p, t in m.TIMEINDEX:
                 for n in group:
                     if n.input.slack is True:
                         self.voltage_angle[n.output, t].value = 0
                         self.voltage_angle[n.output, t].fix()
                     try:
-                        lhs = m.flow[n.input, n.output, t]
+                        lhs = m.flow[n.input, n.output, p, t]
                         rhs = (
                             1
                             / n.reactance[t]
@@ -189,8 +172,8 @@ class ElectricalLineBlock(ScalarBlock):
                             "Error in constraint creation",
                             "of node {}".format(n.label),
                         )
-                    block.electrical_flow.add((n, t), (lhs == rhs))
+                    block.electrical_flow.add((n, p, t), (lhs == rhs))
 
-        self.electrical_flow = Constraint(group, m.TIMESTEPS, noruleinit=True)
+        self.electrical_flow = Constraint(group, m.TIMEINDEX, noruleinit=True)
 
         self.electrical_flow_build = BuildAction(rule=_voltage_angle_relation)

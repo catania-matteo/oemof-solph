@@ -2,7 +2,8 @@
 
 """
 This is a collection of helper functions which work on their own and can be
-used by various classes.
+used by various classes. If there are too many helper-functions, they will
+be sorted in different modules.
 
 SPDX-FileCopyrightText: Uwe Krien <krien@uni-bremen.de>
 SPDX-FileCopyrightText: Caroline Möller
@@ -46,8 +47,7 @@ def flatten(d, parent_key="", sep="_"):
     See: https://stackoverflow.com/questions/6027558/
          flatten-nested-python-dictionaries-compressing-keys
 
-    d : (dictionary)
-    parent_key : (do not use this, used internally for recursion)
+    d : dictionary
     sep : separator for flattening keys
 
     Returns
